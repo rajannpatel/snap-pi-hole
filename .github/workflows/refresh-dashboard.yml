@@ -109,19 +109,29 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p coverage-report sbom-artifacts vulnerability-reports
-          found_run=""
-          for run_id in $(gh run list --workflow cicd.yml --branch main --event push --status success --limit 10 --json databaseId --jq '.[].databaseId'); do
-            gh run download "$run_id" --name code-coverage-report --dir coverage-report 2>/dev/null || true
-            gh run download "$run_id" --pattern "sbom-*" --dir sbom-artifacts 2>/dev/null || true
-            gh run download "$run_id" --name vulnerability-reports --dir vulnerability-reports 2>/dev/null || true
-            if [ "$(ls -A sbom-artifacts 2>/dev/null)" ] || [ "$(ls -A coverage-report 2>/dev/null)" ]; then
-              echo "Found source artifacts in CI/CD run $run_id"
-              found_run="$run_id"
+          for run_id in $(gh run list --workflow cicd.yml --branch main --event push --status success --limit 20 --json databaseId --jq '.[].databaseId'); do
+            if [ -z "$(ls -A coverage-report 2>/dev/null)" ]; then
+              if gh run download "$run_id" --name code-coverage-report --dir coverage-report 2>/dev/null; then
+                echo "Found code-coverage-report in CI/CD run $run_id"
+              fi
+            fi
+            if [ -z "$(ls -A sbom-artifacts 2>/dev/null)" ]; then
+              if gh run download "$run_id" --pattern "sbom-*" --dir sbom-artifacts 2>/dev/null; then
+                echo "Found sbom-* artifacts in CI/CD run $run_id"
+              fi
+            fi
+            if [ -z "$(ls -A vulnerability-reports 2>/dev/null)" ]; then
+              if gh run download "$run_id" --name vulnerability-reports --dir vulnerability-reports 2>/dev/null; then
+                echo "Found vulnerability-reports in CI/CD run $run_id"
+              fi
+            fi
+            if [ -n "$(ls -A coverage-report 2>/dev/null)" ] && [ -n "$(ls -A sbom-artifacts 2>/dev/null)" ] && [ -n "$(ls -A vulnerability-reports 2>/dev/null)" ]; then
               break
             fi
           done
-          if [ -z "$found_run" ]; then
-            echo "::warning::No recent successful main-branch CI/CD run contained source artifacts."
+          if [ -z "$(ls -A vulnerability-reports 2>/dev/null)" ]; then
+            echo "::error::No recent successful main-branch CI/CD run contained vulnerability-reports; refusing to publish a broken /vulnerabilities/ page."
+            exit 1
           fi
 
       - name: Download channel switch result artifact

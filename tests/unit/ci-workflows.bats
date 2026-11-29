@@ -1163,5 +1163,7 @@ assert "generate_dashboard_data.py --snapcraft-only" in run_blocks, run_blocks
 assert "GIST_TOKEN is not set; skipping gist update" in run_blocks, run_blocks
 assert "actions/upload-pages-artifact@v3" in uses, uses
 assert "actions/deploy-pages@v4" in uses, uses
+assert 'if [ -n "\$(ls -A coverage-report 2>/dev/null)" ] && [ -n "\$(ls -A sbom-artifacts 2>/dev/null)" ] && [ -n "\$(ls -A vulnerability-reports 2>/dev/null)" ]; then' in run_blocks, run_blocks
+assert "refusing to publish a broken /vulnerabilities/ page" in run_blocks, run_blocks
 PYEOF
 }

@@ -43,6 +43,7 @@ jobs:
               - 'snap/local/build/pi-hole-override-build.sh'
               - 'snap/local/build/web-override-build.sh'
               - 'snap/local/build/filter_dpkg_status.py'
+              - 'snap/local/build/enrich_sbom.py'
               - 'snap/local/build/select_snapcraft_upstream.py'
               - 'snap/local/build/resolve_upstream_version.py'
 
@@ -787,6 +788,14 @@ jobs:
           if [ "${SNAP_RELEVANT}" != "true" ] && [ ! -f docs/vulnerabilities/osv-summary.json ]; then
             echo "No vulnerability report fallback available for non-snap Pages deploy; refusing to publish empty vulnerability reports."
             exit 1
+          fi
+
+          # Re-render vulnerability reports on non-snap deploys so updates to
+          # snap/local/assets/llm-cache.json or summarize_osv_reports.py take
+          # effect on GitHub Pages without rebuilding/republishing the snap.
+          if [ "${SNAP_RELEVANT}" != "true" ] && compgen -G "docs/vulnerabilities/osv-*.json" >/dev/null; then
+            python3 snap/local/build/summarize_osv_reports.py docs/vulnerabilities
+            cp docs/vulnerabilities/osv-summary.json vulnerability-reports/osv-summary.json
           fi
 
           if [ "${SNAP_RELEVANT}" = "true" ]; then
