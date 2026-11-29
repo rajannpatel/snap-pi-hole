@@ -5,6 +5,7 @@ import os
 import re
 import gzip
 import subprocess
+import urllib.parse
 
 PROJECT_LICENSES = {
     "pihole-ftl": "GPL-3.0-only",
@@ -509,6 +510,105 @@ def discover_primary_components(extracted_snap_dir):
     ]
 
 
+def detect_ubuntu_distro(extracted_snap_dir):
+    """Derive the Ubuntu distro qualifier (e.g. 'ubuntu-26.04') from the snap base.
+
+    Checks extracted_snap_dir/meta/snap.yaml first, then falls back to the repo's
+    snap/snapcraft.yaml. Maps Ubuntu Core bases like 'core26' -> 'ubuntu-26.04' so
+    osv-scanner (v2.5+ / osv-scalibr) maps Ubuntu PURLs to 'Ubuntu:26.04:LTS'
+    instead of the invalid 'Ubuntu:ubuntu' ecosystem.
+    """
+    candidates = [
+        os.path.join(extracted_snap_dir, "meta", "snap.yaml"),
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "snapcraft.yaml"),
+    ]
+    for path in candidates:
+        if os.path.isfile(path):
+            try:
+                with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                    text = f.read()
+                m = re.search(r"(?m)^base:\s*core(\d+)\b", text)
+                if m:
+                    return f"ubuntu-{m.group(1)}.04"
+            except OSError:
+                continue
+    return "ubuntu-26.04"
+
+
+def _component_properties_map(comp):
+    props = {}
+    for prop in comp.get("properties", []):
+        name = prop.get("name")
+        if name:
+            props[name] = prop.get("value", "")
+    return props
+
+
+def normalize_deb_purl(comp, ubuntu_distro):
+    """Ensure Ubuntu deb components carry a release-qualified PURL for OSV scanning.
+
+    Syft scans an extracted snap without /etc/os-release, so:
+      - ELF-cataloged packages get '?distro=ubuntu' (no release version), which
+        osv-scanner v2.5+ (osv-scalibr) turns into the nonexistent 'Ubuntu:ubuntu'
+        ecosystem and returns 0 vulnerabilities.
+      - dpkg-db-cataloged packages get no 'purl' at all and are dropped by
+        osv-scanner as local/unscannable packages.
+
+    Normalizes bare '?distro=ubuntu' qualifiers to '?distro=<ubuntu_distro>' and
+    synthesizes source-package PURLs for deb components missing a PURL.
+    Returns True if the component was modified.
+    """
+    changed = False
+    purl = comp.get("purl", "")
+
+    if isinstance(purl, str) and purl.startswith("pkg:deb/ubuntu/"):
+        base, sep, query = purl.partition("?")
+        qualifiers = urllib.parse.parse_qsl(query, keep_blank_values=True) if sep else []
+        updated_qualifiers = []
+        found_distro = False
+        for key, val in qualifiers:
+            if key == "distro":
+                found_distro = True
+                if not val or val.lower() == "ubuntu":
+                    val = ubuntu_distro
+            updated_qualifiers.append((key, val))
+        if not found_distro:
+            updated_qualifiers.append(("distro", ubuntu_distro))
+        new_query = urllib.parse.urlencode(updated_qualifiers)
+        new_purl = f"{base}?{new_query}" if new_query else base
+        if new_purl != purl:
+            comp["purl"] = new_purl
+            changed = True
+
+        bom_ref = comp.get("bom-ref", "")
+        if isinstance(bom_ref, str) and bom_ref.startswith("pkg:deb/ubuntu/"):
+            new_bom_ref = re.sub(
+                r"([?&]distro=)ubuntu(?=&|$)",
+                rf"\g<1>{ubuntu_distro}",
+                bom_ref,
+                flags=re.IGNORECASE,
+            )
+            if new_bom_ref != bom_ref:
+                comp["bom-ref"] = new_bom_ref
+                changed = True
+        return changed
+
+    if not purl:
+        props = _component_properties_map(comp)
+        if props.get("syft:package:type") == "deb" or props.get("syft:package:foundBy") == "dpkg-db-cataloger":
+            source_name = props.get("syft:metadata:source", "").strip()
+            source_version = props.get("syft:metadata:sourceVersion", "").strip()
+            pkg_name = (source_name or comp.get("name", "")).split(":")[0].strip()
+            pkg_version = (source_version if source_name and source_version else comp.get("version", "")).strip()
+            if pkg_name and pkg_version:
+                encoded_name = urllib.parse.quote(pkg_name, safe="-._~")
+                encoded_version = urllib.parse.quote(pkg_version, safe="-._~")
+                comp["purl"] = f"pkg:deb/ubuntu/{encoded_name}@{encoded_version}?distro={ubuntu_distro}"
+                changed = True
+
+    return changed
+
+
 def enrich_sbom(file_path, extracted_snap_dir):
     if not os.path.exists(file_path):
         print(f"Error: file not found: {file_path}", file=sys.stderr)
@@ -590,8 +690,12 @@ def enrich_sbom(file_path, extracted_snap_dir):
     # Sort final components list alphabetically by name
     filtered_components = [item[1] for item in sorted(deduped.values(), key=lambda x: x[1].get("name", "").lower())]
 
-    # 3. Enrich licenses and classify types for deduplicated components
+    # 3. Normalize Debian/Ubuntu PURLs, enrich licenses, and classify types
+    ubuntu_distro = detect_ubuntu_distro(extracted_snap_dir)
+    purl_normalized_count = 0
     for comp in filtered_components:
+        if normalize_deb_purl(comp, ubuntu_distro):
+            purl_normalized_count += 1
         name = comp.get("name", "")
         
         # Classify component type (application vs library)
@@ -744,7 +848,7 @@ def enrich_sbom(file_path, extracted_snap_dir):
 
     data["components"] = filtered_components
 
-    if modified_count > 0 or removed_files_count > 0 or deduped_removed_count > 0 or injected_count > 0:
+    if modified_count > 0 or removed_files_count > 0 or deduped_removed_count > 0 or injected_count > 0 or purl_normalized_count > 0:
         with open(file_path, 'w') as f:
             json.dump(data, f, indent=2)
         if injected_count > 0:
@@ -753,6 +857,8 @@ def enrich_sbom(file_path, extracted_snap_dir):
             print(f"Removed {removed_files_count} file-type components.")
         if deduped_removed_count > 0:
             print(f"Removed {deduped_removed_count} duplicate components.")
+        if purl_normalized_count > 0:
+            print(f"Normalized {purl_normalized_count} Debian/Ubuntu package PURLs for {ubuntu_distro}.")
         if modified_count > 0:
             print(f"Successfully enriched {modified_count} components in {file_path}")
     else:

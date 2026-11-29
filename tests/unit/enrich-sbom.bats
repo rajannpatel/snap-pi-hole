@@ -777,3 +777,78 @@ lib2_lics = [l["license"].get("name") for l in components["lib2"]["licenses"]]
 assert lib2_lics == ["GPL-2.0-or-later WITH Autoconf-exception-2.0"], f"Expected ['GPL-2.0-or-later WITH Autoconf-exception-2.0'], got {lib2_lics}"
 PYEOF
 }
+
+@test "enrich_sbom.py normalizes bare Ubuntu PURLs and synthesizes missing deb PURLs from snap base" {
+    mkdir -p "${TEST_DIR}/extracted/meta"
+    cat > "${TEST_DIR}/extracted/meta/snap.yaml" <<'EOF'
+name: pihole-by-rajannpatel
+base: core26
+EOF
+
+    cat > "${TEST_DIR}/sbom.json" <<'EOF'
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "serialNumber": "urn:uuid:purl-norm-test",
+  "version": 1,
+  "components": [
+    {
+      "bom-ref": "pkg:deb/ubuntu/bind9@1%3A9.20.24-1ubuntu0.5?distro=ubuntu&package-id=abc",
+      "type": "application",
+      "name": "bind9",
+      "version": "1:9.20.24-1ubuntu0.5",
+      "purl": "pkg:deb/ubuntu/bind9@1%3A9.20.24-1ubuntu0.5?distro=ubuntu",
+      "licenses": [{"license": {"id": "MPL-2.0", "name": "MPL-2.0"}}]
+    },
+    {
+      "bom-ref": "3afef8fd48c2a4c7",
+      "type": "application",
+      "name": "curl",
+      "version": "8.18.0-1ubuntu2.8",
+      "licenses": [{"license": {"id": "curl", "name": "curl"}}],
+      "properties": [
+        {"name": "syft:package:foundBy", "value": "dpkg-db-cataloger"},
+        {"name": "syft:package:type", "value": "deb"}
+      ]
+    },
+    {
+      "bom-ref": "e48e3f69b5c7b670",
+      "type": "library",
+      "name": "bind9-libs",
+      "version": "1:9.20.24-1ubuntu0.5",
+      "licenses": [{"license": {"id": "MPL-2.0", "name": "MPL-2.0"}}],
+      "properties": [
+        {"name": "syft:package:foundBy", "value": "dpkg-db-cataloger"},
+        {"name": "syft:package:type", "value": "deb"},
+        {"name": "syft:metadata:source", "value": "bind9"}
+      ]
+    },
+    {
+      "bom-ref": "already-versioned",
+      "type": "library",
+      "name": "openssl",
+      "version": "3.0.13-0ubuntu3",
+      "purl": "pkg:deb/ubuntu/openssl@3.0.13-0ubuntu3?distro=ubuntu-24.04",
+      "licenses": [{"license": {"id": "Apache-2.0", "name": "Apache-2.0"}}]
+    }
+  ]
+}
+EOF
+
+    run python3 "${REPO_ROOT}/snap/local/build/enrich_sbom.py" "${TEST_DIR}/sbom.json" "${TEST_DIR}/extracted"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Normalized 3 Debian/Ubuntu package PURLs for ubuntu-26.04."* ]]
+
+    python3 - <<PYEOF
+import json
+with open("${TEST_DIR}/sbom.json") as f:
+    data = json.load(f)
+components = {c["name"]: c for c in data["components"]}
+
+assert components["bind9"]["purl"] == "pkg:deb/ubuntu/bind9@1%3A9.20.24-1ubuntu0.5?distro=ubuntu-26.04", components["bind9"]
+assert "distro=ubuntu-26.04&package-id=abc" in components["bind9"]["bom-ref"], components["bind9"]
+assert components["curl"]["purl"] == "pkg:deb/ubuntu/curl@8.18.0-1ubuntu2.8?distro=ubuntu-26.04", components["curl"]
+assert components["bind9-libs"]["purl"] == "pkg:deb/ubuntu/bind9@1%3A9.20.24-1ubuntu0.5?distro=ubuntu-26.04", components["bind9-libs"]
+assert components["openssl"]["purl"] == "pkg:deb/ubuntu/openssl@3.0.13-0ubuntu3?distro=ubuntu-24.04", components["openssl"]
+PYEOF
+}

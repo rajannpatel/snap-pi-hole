@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import html
+import inspect
 import json
 import math
 import pathlib
@@ -360,7 +361,7 @@ def _usage_tokens(package_name):
     names from misfiring, so length is not used to exclude them here.
     """
     raw = str(package_name or "")
-    tokens = {re.split(r"[\s(]", raw, 1)[0].strip()}
+    tokens = {re.split(r"[\s(]", raw, maxsplit=1)[0].strip()}
     for inner in re.findall(r"\(([^)]*)\)", raw):
         for part in re.split(r"[,\s/]+", inner):
             tokens.add(part.strip())
@@ -416,7 +417,7 @@ def _is_prose_comment(text):
     if text.startswith(("//", "/*", "*")):
         return True
     if text.startswith("#"):
-        first = re.split(r"[^A-Za-z]", text[1:].lstrip(), 1)[0].lower()
+        first = re.split(r"[^A-Za-z]", text[1:].lstrip(), maxsplit=1)[0].lower()
         return first not in _C_PREPROCESSOR_KEYWORDS
     return False
 
@@ -778,7 +779,7 @@ def _run_agy_prompt(prompt, model=None):
     return proc.stdout
 
 
-def query_llm_vulnerabilities_batch(vulns_to_query, model=None, use_agy=None):
+def query_llm_vulnerabilities_batch(vulns_to_query, model=None, use_agy=None, on_batch_complete=None):
     if not vulns_to_query:
         return {}
 
@@ -798,7 +799,10 @@ def query_llm_vulnerabilities_batch(vulns_to_query, model=None, use_agy=None):
                 f"Querying local agy CLI batch {index + 1}/{len(batches)} ({len(batch)} vulnerabilities)...",
                 file=sys.stderr,
             )
-        results.update(_query_vuln_batch_once(batch, model_override=model))
+        batch_result = _query_vuln_batch_once(batch, model_override=model)
+        results.update(batch_result)
+        if on_batch_complete is not None:
+            on_batch_complete(batch_result)
 
     if len(vulns_to_query) > 1:
         by_id = {v["cve_id"]: v for v in vulns_to_query}
@@ -815,6 +819,8 @@ def query_llm_vulnerabilities_batch(vulns_to_query, model=None, use_agy=None):
             salvaged = _query_vuln_batch_once([by_id[cid]], model_override=model)
             if not is_failed_explanation(salvaged.get(cid)):
                 results[cid] = salvaged[cid]
+                if on_batch_complete is not None:
+                    on_batch_complete({cid: salvaged[cid]})
     return results
 
 
@@ -1291,9 +1297,30 @@ def collect_reports(reports_dir, use_agy=None):
                         seen_uncached.add(vuln_id)
 
     if uncached_vulns_to_query:
+        def _persist_batch(partial_results):
+            nonlocal cache_updated
+            batch_changed = False
+            for vuln_id, explanations in partial_results.items():
+                runtime_explanations[vuln_id] = explanations
+                if has_llm and not is_failed_explanation(explanations):
+                    cache_entry = dict(explanations)
+                    if vuln_id in vuln_id_to_modified and vuln_id_to_modified[vuln_id]:
+                        cache_entry["modified"] = vuln_id_to_modified[vuln_id]
+                    cache[vuln_id] = cache_entry
+                    cache_updated = True
+                    batch_changed = True
+            if batch_changed:
+                save_cache(cache)
+
         if has_llm:
             print(f"Querying local agy CLI in batch for {len(uncached_vulns_to_query)} uncached vulnerabilities...", file=sys.stderr)
-        batch_results = query_llm_vulnerabilities_batch(uncached_vulns_to_query, use_agy=has_llm)
+        query_kwargs = {"use_agy": has_llm}
+        if has_llm and "on_batch_complete" in inspect.signature(query_llm_vulnerabilities_batch).parameters:
+            query_kwargs["on_batch_complete"] = _persist_batch
+        batch_results = query_llm_vulnerabilities_batch(
+            uncached_vulns_to_query,
+            **query_kwargs,
+        )
         for vuln_id, explanations in batch_results.items():
             runtime_explanations[vuln_id] = explanations
             if has_llm and not is_failed_explanation(explanations):
