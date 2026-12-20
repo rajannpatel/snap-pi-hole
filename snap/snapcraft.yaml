@@ -80,7 +80,7 @@ parts:
     plugin: cmake
     source: https://github.com/pi-hole/FTL.git
     source-type: git
-    source-commit: "2a0fcb7421d84d065f4501eb226d2775d3767011"
+    source-commit: "c7990ff1a8668670d64315e00875e6111fb554fa"
     source-depth: 1
     override-pull: $CRAFT_PROJECT_DIR/snap/local/build/ftl-override-pull.sh
     cmake-parameters:
@@ -167,7 +167,7 @@ parts:
     plugin: dump
     source: https://github.com/pi-hole/pi-hole.git
     source-type: git
-    source-commit: "f7c0220e63e753c664a1ec08d42d6b647b86005d"
+    source-commit: "f961c0b318cbfdb2e3e628e2f60c35952a915968"
     source-depth: 1
     after: [ftl, web]
     override-pull: $CRAFT_PROJECT_DIR/snap/local/build/pi-hole-override-pull.sh
@@ -185,7 +185,7 @@ parts:
     plugin: dump
     source: https://github.com/pi-hole/web.git
     source-type: git
-    source-commit: "fb699c4e3fd6965d1c9a5253250d8a9b3c6f7a0e"
+    source-commit: "4680a252bcc1a7be4eb3de66069e8dac3eccc2f3"
     source-depth: 1
     override-build: $CRAFT_PROJECT_DIR/snap/local/build/web-override-build.sh
     organize:
